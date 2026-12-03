@@ -11,18 +11,26 @@ The build process produces a self-contained deployment bundle containing:
 
 ## Branches
 
-| Branch | Camera configuration | Kernel overlay branch |
-|---|---|---|
-| `main` | Standard TechNexion Panther Lake build | `main` |
-| `lexcom` | Lexcom-specific build | `lexcom` |
-| `asus` | ASUS RUC-2000H GMSL port0/port1 | `asus` |
+| Branch | Kernel | Camera configuration | Kernel overlay branch |
+|---|---|---|---|
+| `tn_ptl_kernel-6.17` | 6.17 | Standard TechNexion Panther Lake build | `tn_ptl_kernel-6.17` |
+| `tn_ptl_kernel-6.17-asus` | 6.17 | ASUS RUC-2000H GMSL port0/port1 | `tn_ptl_kernel-6.17-asus` |
+| `tn_ptl_kernel-6.17-biostar` | 6.17 | BIOSTAR BIPTL-IHT, TEVS AR0821 on CSI port 0 | `tn_ptl_kernel-6.17-biostar` |
+| `tn_ptl_kernel-6.17-lexcom` | 6.17 | Lexcom-specific build | `tn_ptl_kernel-6.17-lexcom` |
+
+Branch names follow `tn_<platform>_kernel-<major.minor>[-<customer>]`:
+`<platform>` is the Intel platform (`ptl` = Panther Lake) and
+`<major.minor>` is the upstream Linux kernel version built by
+`tn-intel-linux-kernel-overlay`. Branches of a retired kernel version are
+kept as `archive/<branch>` tags.
 
 Kernel configurations and patches are provided by:
 
 [TechNexion-Vision/tn-intel-linux-kernel-overlay](https://github.com/TechNexion-Vision/tn-intel-linux-kernel-overlay)
 
-The matching kernel overlay branch is selected automatically by
-`ptl-camera.sh`.
+The matching kernel overlay branch is pinned by `KERNEL_OVERLAY_BRANCH` in
+`ptl-camera.sh`. Before building and bundling, `ptl-camera.sh` checks that the
+overlay's `config.sh` builds kernel `KERNEL_VERSION`.
 
 ## Build Requirements
 
@@ -36,34 +44,23 @@ Use an Ubuntu x86-64 build host with:
 
 The complete build can take a significant amount of time and disk space.
 
-## Standard Build
+## Build
+
+Clone the branch for the target board into its own working directory, so
+build outputs are not mixed:
 
 ```bash
-git clone https://github.com/TechNexion-Vision/tn-intel-camera-deploy.git
-cd tn-intel-camera-deploy
-git switch main
-
-./ptl-camera.sh --all
-```
-
-This builds the standard Panther Lake package using the `main` branch of
-`tn-intel-linux-kernel-overlay`.
-
-## Lexcom Build
-
-Use a separate working directory to avoid mixing build outputs:
-
-```bash
-git clone --branch lexcom \
+git clone --branch tn_ptl_kernel-6.17 \
   https://github.com/TechNexion-Vision/tn-intel-camera-deploy.git \
-  tn-intel-camera-deploy-lexcom
+  tn-intel-camera-deploy-tn_ptl_kernel-6.17
 
-cd tn-intel-camera-deploy-lexcom
+cd tn-intel-camera-deploy-tn_ptl_kernel-6.17
 ./ptl-camera.sh --all
 ```
 
-This builds the Lexcom package using the `lexcom` branch of
-`tn-intel-linux-kernel-overlay`.
+Replace `tn_ptl_kernel-6.17` with another branch from the table above, such as
+`tn_ptl_kernel-6.17-lexcom`. Each branch builds with the kernel overlay branch of
+the same name.
 
 ## Build Process
 
@@ -84,13 +81,13 @@ After a successful build:
 
 ```text
 ptl-camera-out/ipu7-camera-ptl.deb
-ptl-camera-out/tn-camera-ptl.tar.gz
+ptl-camera-out/tn-camera-ptl-k6.17.tar.gz
 ```
 
-`tn-camera-ptl.tar.gz` is the final deployment bundle. It contains:
+`tn-camera-ptl-k6.17.tar.gz` is the final deployment bundle. It contains:
 
 ```text
-tn-camera-ptl/
+tn-camera-ptl-k6.17/
 ├── install.sh
 ├── ipu7-camera-ptl.deb
 └── linux-image-*.deb
@@ -101,15 +98,15 @@ tn-camera-ptl/
 Copy the deployment bundle to the target:
 
 ```bash
-scp ptl-camera-out/tn-camera-ptl.tar.gz <user>@<TARGET_IP>:~/
+scp ptl-camera-out/tn-camera-ptl-k6.17.tar.gz <user>@<TARGET_IP>:~/
 ```
 
 Log in to the target and install it:
 
 ```bash
 ssh <user>@<TARGET_IP>
-tar xf tn-camera-ptl.tar.gz
-sudo ./tn-camera-ptl/install.sh
+tar xf tn-camera-ptl-k6.17.tar.gz
+sudo ./tn-camera-ptl-k6.17/install.sh
 sudo reboot
 ```
 
@@ -118,18 +115,18 @@ stack.
 
 ## Notes
 
-- Do not reuse the same build directory between `main` and `lexcom`.
+- Do not reuse the same build directory between branches.
 - Camera firmware is not included; the target operating system provides the
   required firmware.
 - Upstream Intel camera components remain subject to their respective licenses.
 
 ## ASUS RUC-2000H GMSL settings
 
-The `asus` branch installs Camera1 on CSI port0 and Camera2 on CSI port1.
+The `tn_ptl_kernel-6.17-asus` branch installs Camera1 on CSI port0 and Camera2 on CSI port1.
 Camera2 uses `max9x b` and Capture8..11; set its BIOS MIPI port to 1.
 Use CPHY, two lanes, PPR value/unit 2/4 and Degree 0 for the tested wiring.
 
-Build with the matching `asus` kernel overlay branch, which adds the
+Build with the matching `tn_ptl_kernel-6.17-asus` kernel overlay branch, which adds the
 ASUS-specific GPIO PWDNB release before MAX9x probe. JSON changes alone
 cannot fix a failed hardware probe. Both branches must be published before
 a fresh clone can build this configuration.

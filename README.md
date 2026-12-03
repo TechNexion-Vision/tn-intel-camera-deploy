@@ -62,6 +62,8 @@ Replace `tn_ptl_kernel-6.17` with another branch from the table above, such as
 `tn_ptl_kernel-6.17-lexcom`. Each branch builds with the kernel overlay branch of
 the same name.
 
+This branch also needs `--apply-hal-patches`; see [HAL Patches](#hal-patches).
+
 ## Build Process
 
 With `--all`, `ptl-camera.sh` performs the following operations:
@@ -119,3 +121,35 @@ stack.
 - Camera firmware is not included; the target operating system provides the
   required firmware.
 - Upstream Intel camera components remain subject to their respective licenses.
+
+## HAL Patches
+
+This branch carries `ipu7-camera-hal` fixes in `ipu7-camera-hal-patch/`.
+Build with:
+
+```bash
+./ptl-camera.sh --all --apply-hal-patches
+```
+
+`--apply-hal-patches` applies `ipu7-camera-hal-patch/*.patch` in filename
+order to `ptl-camera-out/ipu7-camera-hal` after cloning and before the HAL is
+built. A patch that is already applied is skipped; a patch that does not apply
+stops the script. Without `--all`, it only patches the existing source and
+exits without building or packaging. In a fresh build directory,
+`./ptl-camera.sh --all` alone builds the HAL without these fixes.
+
+## Kernel Overlay Branch Override
+
+To build with a different kernel overlay branch, for example to test a kernel
+change on a development branch:
+
+```bash
+./ptl-camera.sh --all --apply-hal-patches --kernel-branch=<branch>
+```
+
+`--kernel-branch` replaces `KERNEL_OVERLAY_BRANCH`
+(`tn_ptl_kernel-6.17-lexcom`) for this run. The overlay's `config.sh` must
+still build kernel `KERNEL_VERSION` (6.17), otherwise the script stops. If
+`ptl-camera-out/tn-intel-linux-kernel-overlay` already has `<branch>`, it is
+reused without fetching, together with any kernel deb built there; delete that
+directory to build the latest commits.

@@ -62,6 +62,8 @@ Replace `tn_ptl_kernel-6.17` with another branch from the table above, such as
 `tn_ptl_kernel-6.17-lexcom`. Each branch builds with the kernel overlay branch of
 the same name.
 
+This branch also needs `--apply-hal-patches`; see [HAL Patches](#hal-patches).
+
 ## Build Process
 
 With `--all`, `ptl-camera.sh` performs the following operations:
@@ -134,3 +136,19 @@ a fresh clone can build this configuration.
 Four Camera2 sensors probed; `vlsgm2-6` streamed 1280x720 UYVY with the GPIO
 fix. Other Camera2 streams, simultaneous capture and suspend/resume remain
 unverified. Kernel stop/close timeout messages are a separate open issue.
+
+## HAL Patches
+
+This branch carries `ipu7-camera-hal` fixes in `ipu7-camera-hal-patch/`.
+Build with:
+
+```bash
+./ptl-camera.sh --all --apply-hal-patches
+```
+
+`--apply-hal-patches` applies `ipu7-camera-hal-patch/*.patch` in filename
+order to `ptl-camera-out/ipu7-camera-hal` after cloning and before the HAL is
+built. A patch that is already applied is skipped; a patch that does not apply
+stops the script. Without `--all`, it only patches the existing source and
+exits without building or packaging. In a fresh build directory,
+`./ptl-camera.sh --all` alone builds the HAL without these fixes.

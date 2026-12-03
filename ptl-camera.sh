@@ -11,12 +11,12 @@
 #
 # Files needed alongside this script:
 #   Dockerfile.camera-builder       (same directory)
-#   package/install.sh              (bundled into tn-camera-ptl.tar.gz for board installation)
+#   package/install.sh              (bundled into tn-camera-ptl-k<kver>.tar.gz for board installation)
 #   package/launch_video_pipeline_ptl.sh  (installed to /usr/local/bin/ inside the camera deb)
 #
 # Output:
 #   ptl-camera-out/ipu7-camera-ptl.deb   — camera userspace deb
-#   ptl-camera-out/tn-camera-ptl.tar.gz  — final deliverable (kernel deb + camera deb + install.sh)
+#   ptl-camera-out/tn-camera-ptl-k<kver>.tar.gz  — final deliverable (kernel deb + camera deb + install.sh)
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -49,6 +49,11 @@ done
 #   tag  → git clone --depth 1 --branch <ref>   (shallow, saves disk)
 #   branch → git clone --branch <ref>            (full, kernel requires history to build)
 # ---------------------------------------------------------------------------
+# Kernel overlay branch: tn_<platform>_kernel-<major.minor>[-<customer>].
+# KERNEL_VERSION must match KVERSION.KPATCHLEVEL in the overlay's config.sh.
+KERNEL_VERSION="6.17"
+KERNEL_OVERLAY_BRANCH="tn_ptl_kernel-${KERNEL_VERSION}-lexcom"
+
 REPO_NAMES=(
     ipu7-camera-bins
     ipu7-camera-hal
@@ -65,7 +70,7 @@ REPO_REFS=(
     "20251226_1140_191_PTL_PV_IoT"
     "20251226_1140_191_PTL_PV_IoT"
     "icamerasrc_slim_api"
-    "lexcom"
+    "${KERNEL_OVERLAY_BRANCH}"
 )
 REPO_TYPES=(tag tag branch branch)
 
@@ -76,7 +81,11 @@ fi
 
 # ---------------------------------------------------------------------------
 # Kernel build configuration
-# Update these three variables when bumping to a new kernel version.
+# When bumping to a new kernel version, also update KERNEL_VERSION and
+# KERNEL_OVERLAY_BRANCH above.
+# Only the trailing timestamp of KERNEL_BUILD_TAG is used (as the kernel
+# release suffix); the kernel source version comes from the overlay's
+# config.sh.
 # ---------------------------------------------------------------------------
 KERNEL_DIR="${OUT_DIR}/tn-intel-linux-kernel-overlay"
 KERNEL_BUILD_TAG="mainline-tracking-overlay-v6.17.11-ubuntu-260128T080735Z"
@@ -347,12 +356,24 @@ DOCKER_SCRIPT
 # To force a rebuild, delete the existing debs:
 #   rm -f ptl-camera-out/tn-intel-linux-kernel-overlay/build/linux-image-*.deb
 # ---------------------------------------------------------------------------
+# Fail if the overlay builds a different kernel than KERNEL_VERSION says.
+check_kernel_version() {
+    local cfg="${KERNEL_DIR}/config.sh" major minor
+    major=$(sed -n 's/^KVERSION=//p' "${cfg}")
+    minor=$(sed -n 's/^KPATCHLEVEL=//p' "${cfg}")
+    if [ "${major}.${minor}" != "${KERNEL_VERSION}" ]; then
+        echo "ERROR: ${cfg} builds kernel ${major}.${minor}, expected ${KERNEL_VERSION}"
+        exit 1
+    fi
+}
+
 do_build_kernel() {
     if [ ! -d "${KERNEL_DIR}" ]; then
         echo "ERROR: Kernel repo not found at ${KERNEL_DIR}"
         echo "  Run: ./ptl-camera.sh --all"
         exit 1
     fi
+    check_kernel_version
 
     # Check for an existing non-dbg image deb; skip if found.
     local existing
@@ -468,19 +489,20 @@ EOF
 }
 
 # ---------------------------------------------------------------------------
-# Step 6: Bundle kernel deb + camera deb + install.sh → tn-camera-ptl.tar.gz
+# Step 6: Bundle kernel deb + camera deb + install.sh → tn-camera-ptl-k<kver>.tar.gz
 #
 # The tarball is self-contained: copy it to a board and run install.sh as root.
 # On re-run the tarball is always rebuilt to pick up the latest deb files.
 # ---------------------------------------------------------------------------
 do_bundle() {
-    echo "[bundle] Creating tn-camera-ptl.tar.gz ..."
+    check_kernel_version
+    echo "[bundle] Creating tn-camera-ptl-k${KERNEL_VERSION}.tar.gz ..."
 
     local KERNEL_DEB
     KERNEL_DEB=$(ls "${KERNEL_DIR}/linux-image-"*.deb 2>/dev/null | grep -v '\-dbg' | head -1 || true)
     local CAMERA_DEB="${OUT_DIR}/ipu7-camera-ptl.deb"
     local INSTALL_SH="${SCRIPT_DIR}/package/install.sh"
-    local PKG="tn-camera-ptl"
+    local PKG="tn-camera-ptl-k${KERNEL_VERSION}"
     local PKG_DIR="${OUT_DIR}/${PKG}"
     local TAR="${OUT_DIR}/${PKG}.tar.gz"
 
@@ -514,7 +536,7 @@ do_bundle() {
     echo ""
     echo "Deploy to board:"
     echo "  scp ${TAR} <user>@<BOARD_IP>:~/"
-    echo "  ssh <user>@<BOARD_IP> 'tar xf tn-camera-ptl.tar.gz && sudo ./tn-camera-ptl/install.sh'"
+    echo "  ssh <user>@<BOARD_IP> 'tar xf ${PKG}.tar.gz && sudo ./${PKG}/install.sh'"
     echo "==================================================================="
 }
 

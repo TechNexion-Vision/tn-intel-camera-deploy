@@ -127,8 +127,10 @@ launch_video_pipeline_ptl.sh vlsgm2-3 1280x720    # preview one camera (default 
 
 `vlsgm2-1` to `vlsgm2-4` are GMSL links A-D on CSI2 port 0, and `vlsgm2-5` to
 `vlsgm2-8` are links A-D on CSI2 port 2. To preview several cameras, run one
-launcher per camera. Run it from the desktop terminal, or over SSH while a user
-is logged in on the target's screen.
+launcher per camera; cameras on the same CSI2 port must then use the same
+resolution. Supported resolutions: 640x480, 1280x720, 1280x960, 1920x1080,
+2560x1440 and 2592x1944. Run it from the desktop terminal, or over SSH while a
+user is logged in on the target's screen.
 
 ## Notes
 

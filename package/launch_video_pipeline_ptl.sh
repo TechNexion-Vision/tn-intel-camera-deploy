@@ -7,7 +7,8 @@
 #
 # The camera is set up with media-ctl and streamed with v4l2-ctl into GStreamer.
 # The Camera HAL (icamerasrc) is not used. Only GMSL links that have a camera
-# get a route, so any camera may be left unplugged.
+# get a route, so any camera may be left unplugged. Cameras on the same CSI2
+# port that run at the same time must use the same size.
 #
 # Camera numbering: vlsgm2-1..4 are GMSL links A-D on IPU7 CSI2 port 0,
 #                   vlsgm2-5..8 are GMSL links A-D on IPU7 CSI2 port 2.
@@ -165,13 +166,6 @@ route_links() {
     mc -R "\"$DES\" [$(join_routes "${des_routes[@]}")]" ||
         die "cannot route '$DES'; is another camera of CSI2 port $port streaming?"
     mc -R "\"$CSI\" [$(join_routes "${csi_routes[@]}")]"
-
-    # A camera can only start when every routed stream of the port has a valid
-    # format, so give all links this camera's format for now.
-    for link in $connected; do
-        find_camera "$port" "$link"
-        set_formats "$link"
-    done
 }
 
 # "a -> b" "c -> d"  =>  "a -> b [1], c -> d [1]"
@@ -183,7 +177,38 @@ join_routes() {
     echo "$out"
 }
 
-# Set WIDTHxHEIGHT on every pad from the sensor to the CSI2 output of GMSL
+# Give every connected link of CSI2 port $1 the size WIDTHxHEIGHT. The
+# deserializer keeps one format for its output pad, shared by all streams of
+# the port, and a camera only starts when every routed stream and capture node
+# of the port matches it. So all cameras of a port must use the same size.
+# A camera that is running already ($3 is this camera's link) is left alone
+# when it has the size, and is an error otherwise.
+set_port_formats() {
+    local port=$1 connected=$2 own_link=$3 link
+    for link in $connected; do
+        find_camera "$port" "$link"
+        if capture_in_use; then
+            [[ $link != "$own_link" ]] ||
+                die "this camera is already running"
+            link_has_size "$link" ||
+                die "the camera on GMSL link $link of CSI2 port $port runs at another size; cameras of one port must use the same size"
+            continue
+        fi
+        set_formats "$link"
+    done
+}
+
+# Return 0 when a process has the capture node of the last find_camera open.
+capture_in_use() {
+    fuser -s "$(mc -e "$CAPTURE")"
+}
+
+# Return 0 when the CSI2 output of GMSL link $1 already has WIDTHxHEIGHT.
+link_has_size() {
+    [[ $(mc --get-v4l2 "\"$CSI\":$((1 + $1))/$1") == *"/${WIDTH}x${HEIGHT} "* ]]
+}
+
+# Set WIDTHxHEIGHT on every pad from the sensor to the capture node of GMSL
 # link $1. Uses the entities found by the last find_camera call.
 set_formats() {
     local link=$1 fmt="[fmt:$MBUS_FORMAT/${WIDTH}x${HEIGHT} field:none]" pad
@@ -196,6 +221,19 @@ set_formats() {
         "\"$CSI\":0/$link" \
         "\"$CSI\":$((1 + link))/$link"; do
         mc -V "$pad $fmt"
+    done
+    v4l2-ctl -d "$(mc -e "$CAPTURE")" \
+        --set-fmt-video="width=$WIDTH,height=$HEIGHT,pixelformat=UYVY"
+}
+
+# Link the CSI2 output of every connected link of CSI2 port $1 to its capture
+# node. Links cannot change while a camera of the port streams, so all of them
+# are linked now, not only this camera's.
+link_captures() {
+    local port=$1 connected=$2 link
+    for link in $connected; do
+        find_camera "$port" "$link"
+        mc -l "\"$CSI\":$((1 + link)) -> \"$CAPTURE\":0 [1]"
     done
 }
 
@@ -245,12 +283,11 @@ preview_camera() {
     connected=$(connected_links "$port")
     disable_empty_links "$DES" "$connected"
     route_links "$port" "$connected"
+    set_port_formats "$port" "$connected" "$link"
+    link_captures "$port" "$connected"
 
     find_camera "$port" "$link"
-    set_formats "$link"
-    mc -l "\"$CSI\":$((1 + link)) -> \"$CAPTURE\":0 [1]"
     video=$(mc -e "$CAPTURE")
-    v4l2-ctl -d "$video" --set-fmt-video="width=$WIDTH,height=$HEIGHT,pixelformat=UYVY"
 
     echo "$name: $SENSOR -> $SER -> $DES -> $CSI -> $video"
     echo "Previewing ${WIDTH}x${HEIGHT} UYVY; press Ctrl-C to stop"

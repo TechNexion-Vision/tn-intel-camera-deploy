@@ -444,7 +444,7 @@ Package: ipu7-camera-ptl
 Version: 1.0+jectech1
 Architecture: amd64
 Maintainer: TechNexion <support@technexion.com>
-Depends: libgstreamer1.0-0, gstreamer1.0-plugins-base, libdrm2, libva2, gstreamer1.0-vaapi, gstreamer1.0-plugins-bad, libjsoncpp25, gstreamer1.0-tools, gstreamer1.0-x, v4l-utils, i2c-tools
+Depends: libgstreamer1.0-0, gstreamer1.0-plugins-base, libdrm2, libva2, gstreamer1.0-vaapi, gstreamer1.0-plugins-bad, libjsoncpp25, gstreamer1.0-tools, gstreamer1.0-x, v4l-utils, i2c-tools, psmisc
 Description: Intel IPU7 Camera Stack for Panther Lake (Jectech VLS-GM2)
  Includes ipu7-camera-bins ISP libraries, ipu7-camera-hal,
  icamerasrc GStreamer plugin, and VLS-GM2 sensor configuration.

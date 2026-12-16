@@ -44,7 +44,7 @@ done
 # Kernel overlay branch: tn_<platform>_kernel-<major.minor>[-<customer>].
 # KERNEL_VERSION must match KVERSION.KPATCHLEVEL in the overlay's config.sh.
 KERNEL_VERSION="6.17"
-KERNEL_OVERLAY_BRANCH="tn_ptl_kernel-${KERNEL_VERSION}"
+KERNEL_OVERLAY_BRANCH="tn_ptl_kernel-${KERNEL_VERSION}-jectech"
 
 REPO_NAMES=(
     ipu7-camera-bins
@@ -76,7 +76,9 @@ REPO_TYPES=(tag tag branch branch)
 # ---------------------------------------------------------------------------
 KERNEL_DIR="${OUT_DIR}/tn-intel-linux-kernel-overlay"
 KERNEL_BUILD_TAG="mainline-tracking-overlay-v6.17.11-ubuntu-260128T080735Z"
-KERNEL_BUILD_NUMBER="1000"
+# Higher than the tn_ptl_kernel-6.17 build (1000), so that apt replaces that
+# kernel on boards that already have it: both have the same kernel release.
+KERNEL_BUILD_NUMBER="1001"
 KERNEL_BUILD_CONFIG="tn-ptl"
 
 # ---------------------------------------------------------------------------
@@ -417,14 +419,15 @@ do_package() {
 
     cat > "${DEB_WORK}/DEBIAN/control" <<'EOF'
 Package: ipu7-camera-ptl
-Version: 1.0
+Version: 1.0+jectech1
 Architecture: amd64
 Maintainer: TechNexion <support@technexion.com>
-Depends: libgstreamer1.0-0, gstreamer1.0-plugins-base, libdrm2, libva2, gstreamer1.0-vaapi, gstreamer1.0-plugins-bad, libjsoncpp25
-Description: Intel IPU7 Camera Stack for Panther Lake (TEVS AR0234)
+Depends: libgstreamer1.0-0, gstreamer1.0-plugins-base, libdrm2, libva2, gstreamer1.0-vaapi, gstreamer1.0-plugins-bad, libjsoncpp25, gstreamer1.0-tools, gstreamer1.0-x, v4l-utils, i2c-tools
+Description: Intel IPU7 Camera Stack for Panther Lake (Jectech VLS-GM2)
  Includes ipu7-camera-bins ISP libraries, ipu7-camera-hal,
- icamerasrc GStreamer plugin, and TEVS sensor configuration.
- Supports TEVS AR0234 camera on CSI port 0 and CSI port 2.
+ icamerasrc GStreamer plugin, and VLS-GM2 sensor configuration.
+ launch_video_pipeline_ptl.sh previews VLS-GM2 GMSL cameras through
+ V4L2 (media-ctl + v4l2-ctl); any camera may be left unplugged.
 EOF
 
     # postinst: refresh linker cache and clear GStreamer plugin registry so

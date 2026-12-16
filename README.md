@@ -17,6 +17,7 @@ The build process produces a self-contained deployment bundle containing:
 | `tn_ptl_kernel-6.17-asus` | 6.17 | ASUS RUC-2000H GMSL port0/port1 | `tn_ptl_kernel-6.17-asus` |
 | `tn_ptl_kernel-6.17-biostar` | 6.17 | BIOSTAR BIPTL-IHT, TEVS AR0821 on CSI port 0 | `tn_ptl_kernel-6.17-biostar` |
 | `tn_ptl_kernel-6.17-lexcom` | 6.17 | Lexcom-specific build | `tn_ptl_kernel-6.17-lexcom` |
+| `tn_ptl_kernel-6.17-jectech` | 6.17 | Jectech VLS-GM2 GMSL, cameras may be left unplugged; V4L2 preview launcher | `tn_ptl_kernel-6.17-jectech` |
 
 Branch names follow `tn_<platform>_kernel-<major.minor>[-<customer>]`:
 `<platform>` is the Intel platform (`ptl` = Panther Lake) and
@@ -112,6 +113,22 @@ sudo reboot
 
 After rebooting, the target loads the newly installed kernel and IPU7 camera
 stack.
+
+## Camera Preview
+
+`launch_video_pipeline_ptl.sh` sets up the camera with `media-ctl` and streams
+it with `v4l2-ctl` into GStreamer; the Camera HAL is not used. Only GMSL links
+with a camera attached are routed, so any camera may be left unplugged.
+
+```bash
+launch_video_pipeline_ptl.sh -ls                  # list cameras and whether each is connected
+launch_video_pipeline_ptl.sh vlsgm2-3 1280x720    # preview one camera (default 1280x720 UYVY)
+```
+
+`vlsgm2-1` to `vlsgm2-4` are GMSL links A-D on CSI2 port 0, and `vlsgm2-5` to
+`vlsgm2-8` are links A-D on CSI2 port 2. To preview several cameras, run one
+launcher per camera. Run it from the desktop terminal, or over SSH while a user
+is logged in on the target's screen.
 
 ## Notes
 

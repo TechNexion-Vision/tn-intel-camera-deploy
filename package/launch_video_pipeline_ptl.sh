@@ -1,123 +1,284 @@
-#!/bin/bash
+#!/usr/bin/env bash
+#
+# launch_video_pipeline_ptl.sh - preview VLS-GM2 GMSL cameras on Panther Lake.
+#
+#   launch_video_pipeline_ptl.sh -ls                     list cameras and whether each is connected
+#   launch_video_pipeline_ptl.sh vlsgm2-N [WxH] [UYVY]   preview one camera (default 1280x720)
+#
+# The camera is set up with media-ctl and streamed with v4l2-ctl into GStreamer.
+# The Camera HAL (icamerasrc) is not used. Only GMSL links that have a camera
+# get a route, so any camera may be left unplugged.
+#
+# Camera numbering: vlsgm2-1..4 are GMSL links A-D on IPU7 CSI2 port 0,
+#                   vlsgm2-5..8 are GMSL links A-D on IPU7 CSI2 port 2.
+#
+# Media graph of one camera on GMSL link L (0-3), stream number = L:
+#   sensor -> serializer -> deserializer pad 4+L -> CSI2 pad 0 -> CSI2 pad 1+L -> capture
 
-# Environments
-export GST_PLUGIN_PATH=/usr/lib/gstreamer-1.0
-export LD_LIBRARY_PATH=$LD_LIBRARY_PATH:/usr/lib
-export LIBVA_DRIVER_NAME=iHD
-export GST_GL_PLATFORM=egl
-export DISPLAY=:0
-export XAUTHORITY=$(find /run/user/$UID/ -name ".mutter-Xwaylandauth.*" 2>/dev/null)
-export WAYLAND_DISPLAY=wayland-0
-export XDG_RUNTIME_DIR=/run/user/$UID
-# export GST_DEBUG="icamerasrc:7"
-# export cameraDebug=7
-# export GST_DEBUG_DUMP_DOT_DIR=./gst_debug/
+set -eu
 
-# libcamhal config file on the board; override via env if needed
-CAMHAL_CONFIG="${CAMHAL_CONFIG:-/etc/camera/ipu75xa/libcamhal_configs.json}"
+CSI_PORTS=(0 2)
+LINKS_PER_PORT=4
+FIRST_LINK_PAD=4        # deserializer pads 0-3 are CSI outputs, pads 4-7 are GMSL links A-D
+MBUS_FORMAT=UYVY8_1X16
 
-DEFAULT_RES="1280x720"
-DEFAULT_FMT="UYVY"
+die() { echo "ERROR: $*" >&2; exit 1; }
 
-# If $1 is a mode name (MULTICAMx*), treat it as TEST_MODE directly.
-# Otherwise treat $1 as DEV_NAME (single-cam path).
-if [[ "$1" == MULTICAM* ]]; then
-    TEST_MODE="$1"
-    DEV_NAME=""
-    CAM_RES="${2:-$DEFAULT_RES}"
-    CAM_FMT="${3:-$DEFAULT_FMT}"
-    IO_MODE="${4:-1}"
-else
-    DEV_NAME="${1:-tevs-ar0234-2}"
-    CAM_RES="${2:-$DEFAULT_RES}"
-    CAM_FMT="${3:-$DEFAULT_FMT}"
-    TEST_MODE="${4:-CAM_PREVIEW}"
-    IO_MODE="${5:-1}"
-fi
-
-IFS='x' read -r -a RES_ARRAY <<< "$CAM_RES"
-VIDEO_WIDTH=${RES_ARRAY[0]}
-VIDEO_HEIGHT=${RES_ARRAY[1]}
-
-echo "mode: $TEST_MODE"
-[ -n "$DEV_NAME" ] && echo "device name: $DEV_NAME"
-echo "width: $VIDEO_WIDTH, height: $VIDEO_HEIGHT, format=$CAM_FMT"
-
-# Caps and convert chain depend on IO mode
-if [ "$IO_MODE" = "4" ]; then
-    SOURCE_CAPS="video/x-raw(memory:DMABuf),drm-format=$CAM_FMT,width=$VIDEO_WIDTH,height=$VIDEO_HEIGHT"
-    CONVERT="glupload ! glcolorconvert ! gldownload"
-else
-    SOURCE_CAPS="video/x-raw,format=$CAM_FMT,width=$VIDEO_WIDTH,height=$VIDEO_HEIGHT"
-    CONVERT="videoconvert"
-fi
-
-# Returns whitespace-separated vlsgm2 device names for a given CSI port,
-# parsed from libcamhal_configs.json entries of the form "vlsgm2-N-PORT".
-get_vlsgm2_devices() {
-    local port=$1
-    if [ ! -f "$CAMHAL_CONFIG" ]; then
-        echo "ERROR: $CAMHAL_CONFIG not found" >&2
-        return 1
-    fi
-    grep -oE '"vlsgm2-[0-9]+-'"$port"'"' "$CAMHAL_CONFIG" \
-        | tr -d '"' | sed "s/-${port}$//"
+usage() {
+    cat >&2 <<EOF
+Usage:
+  $(basename "$0") -ls                     list cameras and whether each is connected
+  $(basename "$0") vlsgm2-N [WxH] [UYVY]   preview one camera (default 1280x720)
+EOF
+    exit 2
 }
 
-# Builds and runs a gst-launch-1.0 pipeline with one icamerasrc per device.
-# Usage: run_multicam <sink_type> <dev1> [dev2 ...]
-#   sink_type: "preview" or "fakesink"
-run_multicam() {
-    local sink_type=$1; shift
-    local -a devices=("$@")
+mc() { media-ctl -d "$MEDIA_DEV" "$@"; }
 
-    if [ ${#devices[@]} -eq 0 ]; then
-        echo "ERROR: no devices supplied to run_multicam" >&2
-        exit 1
-    fi
+# ---------------------------------------------------------------------------
+# Reading the media graph
+# ---------------------------------------------------------------------------
 
-    echo "Devices: ${devices[*]}"
-
-    local pipeline=""
-    for dev in "${devices[@]}"; do
-        pipeline+=" icamerasrc num-buffers=-1 printfps=true io-mode=$IO_MODE scene-mode=normal device-name='$dev'"
-        pipeline+=" ! '$SOURCE_CAPS' ! queue !"
-        if [ "$sink_type" = "fakesink" ]; then
-            pipeline+=" fakesink"
-        else
-            pipeline+=" $CONVERT ! xvimagesink sync=false --no-position"
+find_media_dev() {
+    local dev
+    for dev in /dev/media*; do
+        if media-ctl -d "$dev" -p 2>/dev/null | grep -q 'driver *intel-ipu7'; then
+            echo "$dev"
+            return
         fi
     done
-
-    # Kill any previous gst-launch holding video devices
-    sudo pkill -f gst-launch-1.0 2>/dev/null; sleep 0.3
-
-    eval sudo -E gst-launch-1.0 "$pipeline"
+    die "no IPU7 media device found"
 }
 
-# ── Mode dispatch ──────────────────────────────────────────────────────────────
+# Print what pad $2 of entity $1 is linked to, as "entity name:pad".
+# $3 is "<-" for what feeds a sink pad, or "->" for what a source pad feeds.
+linked() {
+    mc -p -e "$1" | awk -v pad="pad$2:" -v dir="$3" '
+        $1 == pad           { here = 1; next }
+        $1 ~ /^pad[0-9]+:/  { here = 0 }
+        here && $1 == dir   { print }' |
+        sed -E 's/^[[:space:]]*(<-|->) "([^"]+)":([0-9]+).*/\2:\3/'
+}
 
-if [ "$TEST_MODE" = "MULTICAMx4-CSI0" ]; then
-    echo "Start $TEST_MODE Preview...."
-    mapfile -t devs < <(get_vlsgm2_devices 0)
-    run_multicam preview "${devs[@]}"
+# Look up the entities of the camera on CSI2 port $1, GMSL link $2.
+# Sets CSI, DES, SER, SER_PAD, SENSOR, SENSOR_PAD and CAPTURE.
+# Returns 1 when no camera is attached to that link.
+find_camera() {
+    local port=$1 link=$2 found
+    CSI="Intel IPU7 CSI2 $port"
+    DES= SER= SER_PAD= SENSOR= SENSOR_PAD= CAPTURE=
 
-elif [ "$TEST_MODE" = "MULTICAMx4-CSI2" ]; then
-    echo "Start $TEST_MODE Preview...."
-    mapfile -t devs < <(get_vlsgm2_devices 2)
-    run_multicam preview "${devs[@]}"
+    found=$(linked "$CSI" 0 "<-")                          # e.g. "max9x a:0"
+    DES=${found%:*}
+    [[ -n $DES ]] || return 1
 
-elif [ "$TEST_MODE" = "MULTICAMx8" ]; then
-    echo "Start $TEST_MODE Preview...."
-    mapfile -t devs0 < <(get_vlsgm2_devices 0)
-    mapfile -t devs2 < <(get_vlsgm2_devices 2)
-    run_multicam preview "${devs0[@]}" "${devs2[@]}"
+    found=$(linked "$DES" $((FIRST_LINK_PAD + link)) "<-")  # e.g. "max9x c-0:2"
+    SER=${found%:*} SER_PAD=${found##*:}
+    [[ -n $SER ]] || return 1
 
-else
-    echo "Start Camera Preview...."
-    sudo -E gst-launch-1.0 \
-        icamerasrc num-buffers=-1 printfps=true io-mode=$IO_MODE scene-mode=normal \
-        device-name=$DEV_NAME ! \
-        "$SOURCE_CAPS" ! queue ! \
-        $CONVERT ! xvimagesink sync=false --no-position
-fi
+    found=$(linked "$SER" 0 "<-")                          # e.g. "vlsgm2 c-0:0"
+    SENSOR=${found%:*} SENSOR_PAD=${found##*:}
+
+    found=$(linked "$CSI" $((1 + link)) "->")              # e.g. "Intel IPU7 ISYS Capture 2:0"
+    CAPTURE=${found%:*}
+
+    [[ -n $SENSOR ]]
+}
+
+# Print the GMSL links of CSI2 port $1 that have a camera, e.g. "2 3".
+connected_links() {
+    local port=$1 link links=()
+    for ((link = 0; link < LINKS_PER_PORT; link++)); do
+        if find_camera "$port" "$link"; then
+            links+=("$link")
+        fi
+    done
+    echo "${links[@]}"
+}
+
+# Print the active routes of entity $1, one per line, e.g. "6/0 -> 0/2".
+active_routes() {
+    mc -p -e "$1" | awk '/\[ACTIVE\]/ { print $1, $2, $3 }'
+}
+
+# ---------------------------------------------------------------------------
+# Configuring the camera
+# ---------------------------------------------------------------------------
+
+# Without kernel patch 0021, max9x leaves a GMSL link that failed to lock
+# enabled in the MAX96724 LINK_CTRL register (0x06, bit L = link L). While such
+# a link is enabled, the MAX96724 sends no video from any link. Clear the
+# enable bit of every link without a camera. With the patch this does nothing.
+disable_empty_links() {
+    local des=$1 connected=$2 link subdev i2c bus addr old new
+    local empty_mask=0xf
+    for link in $connected; do
+        empty_mask=$((empty_mask & ~(1 << link)))
+    done
+    ((empty_mask)) || return 0
+
+    # The deserializer's I2C device, e.g. "1-0027" = bus 1, address 0x27.
+    for subdev in /sys/class/video4linux/v4l-subdev*; do
+        if [[ $(<"$subdev/name") == "$des" ]]; then
+            i2c=$(basename "$(readlink -f "$subdev/device")")
+        fi
+    done
+    [[ -n ${i2c:-} ]] || die "cannot find the I2C device of '$des'"
+    bus=${i2c%-*} addr=0x${i2c#*-}
+
+    [[ $(i2ctransfer -f -y "$bus" w2@"$addr" 0x00 0x0d r1) == 0xa2 ]] ||
+        die "'$des' is not a MAX96724"
+
+    old=$(i2ctransfer -f -y "$bus" w2@"$addr" 0x00 0x06 r1)
+    new=$((old & ~empty_mask))
+    ((new != old)) || return 0
+    printf "Disabling empty GMSL links of '%s': LINK_CTRL 0x%02x -> 0x%02x\n" "$des" "$old" "$new"
+    i2ctransfer -f -y "$bus" w3@"$addr" 0x00 0x06 "$new"
+}
+
+# Route every connected link of CSI2 port $1 through the deserializer and CSI2.
+# Link L becomes stream L. Routes can only change while no camera of the port
+# is streaming, so routes that are already correct are left alone.
+route_links() {
+    local port=$1 connected=$2 link des_routes=() csi_routes=()
+    for link in $connected; do
+        des_routes+=("$((FIRST_LINK_PAD + link))/0 -> 0/$link")
+        csi_routes+=("0/$link -> $((1 + link))/$link")
+    done
+
+    find_camera "$port" "${connected%% *}"    # sets CSI and DES
+    if [[ "$(active_routes "$DES")" == "$(printf '%s\n' "${des_routes[@]}")" &&
+          "$(active_routes "$CSI")" == "$(printf '%s\n' "${csi_routes[@]}")" ]]; then
+        return
+    fi
+
+    echo "Routing GMSL links [$connected] of '$DES' to '$CSI'"
+    for link in $connected; do
+        find_camera "$port" "$link"
+        mc -R "\"$SER\" [0/0 -> $SER_PAD/0 [1]]"
+    done
+    mc -R "\"$DES\" [$(join_routes "${des_routes[@]}")]" ||
+        die "cannot route '$DES'; is another camera of CSI2 port $port streaming?"
+    mc -R "\"$CSI\" [$(join_routes "${csi_routes[@]}")]"
+
+    # A camera can only start when every routed stream of the port has a valid
+    # format, so give all links this camera's format for now.
+    for link in $connected; do
+        find_camera "$port" "$link"
+        set_formats "$link"
+    done
+}
+
+# "a -> b" "c -> d"  =>  "a -> b [1], c -> d [1]"
+join_routes() {
+    local route out=
+    for route in "$@"; do
+        out+="${out:+, }$route [1]"
+    done
+    echo "$out"
+}
+
+# Set WIDTHxHEIGHT on every pad from the sensor to the CSI2 output of GMSL
+# link $1. Uses the entities found by the last find_camera call.
+set_formats() {
+    local link=$1 fmt="[fmt:$MBUS_FORMAT/${WIDTH}x${HEIGHT} field:none]" pad
+    for pad in \
+        "\"$SENSOR\":$SENSOR_PAD" \
+        "\"$SER\":0/0" \
+        "\"$SER\":$SER_PAD/0" \
+        "\"$DES\":$((FIRST_LINK_PAD + link))/0" \
+        "\"$DES\":0/$link" \
+        "\"$CSI\":0/$link" \
+        "\"$CSI\":$((1 + link))/$link"; do
+        mc -V "$pad $fmt"
+    done
+}
+
+# Use DISPLAY/XAUTHORITY from the desktop terminal. Over SSH, take them from
+# the Xwayland of the user who ran sudo.
+find_display() {
+    [[ -n ${DISPLAY:-} && -n ${XAUTHORITY:-} ]] && return
+    local user=${SUDO_USER:-} xwayland
+    [[ -n $user && $user != root ]] || die "set DISPLAY and XAUTHORITY"
+    xwayland=$(ps -u "$user" -o args= | awk '
+        $1 ~ /Xwayland$/ { for (i = 3; i < NF; i++) if ($i == "-auth") print $2, $(i + 1) }')
+    [[ -n $xwayland ]] || die "no desktop session of $user; log in on the board's screen"
+    read -r DISPLAY XAUTHORITY <<<"$xwayland"
+    export DISPLAY XAUTHORITY
+    echo "Using desktop display $DISPLAY of $user"
+}
+
+# ---------------------------------------------------------------------------
+# Commands
+# ---------------------------------------------------------------------------
+
+list_cameras() {
+    local port link cam=0
+    for port in "${CSI_PORTS[@]}"; do
+        for ((link = 0; link < LINKS_PER_PORT; link++)); do
+            cam=$((cam + 1))
+            if find_camera "$port" "$link"; then
+                printf 'vlsgm2-%d  CSI2 port %d  link %d  connected      %s -> %s\n' \
+                    "$cam" "$port" "$link" "$SENSOR" "$(mc -e "$CAPTURE")"
+            else
+                printf 'vlsgm2-%d  CSI2 port %d  link %d  not connected\n' "$cam" "$port" "$link"
+            fi
+        done
+    done
+}
+
+preview_camera() {
+    local name=$1 number port link connected video
+    number=${name#vlsgm2-}
+    port=${CSI_PORTS[(number - 1) / LINKS_PER_PORT]}
+    link=$(((number - 1) % LINKS_PER_PORT))
+
+    find_camera "$port" "$link" ||
+        die "$name (CSI2 port $port, link $link) is not connected; see '$(basename "$0") -ls'"
+    find_display
+
+    connected=$(connected_links "$port")
+    disable_empty_links "$DES" "$connected"
+    route_links "$port" "$connected"
+
+    find_camera "$port" "$link"
+    set_formats "$link"
+    mc -l "\"$CSI\":$((1 + link)) -> \"$CAPTURE\":0 [1]"
+    video=$(mc -e "$CAPTURE")
+    v4l2-ctl -d "$video" --set-fmt-video="width=$WIDTH,height=$HEIGHT,pixelformat=UYVY"
+
+    echo "$name: $SENSOR -> $SER -> $DES -> $CSI -> $video"
+    echo "Previewing ${WIDTH}x${HEIGHT} UYVY; press Ctrl-C to stop"
+    v4l2-ctl -d "$video" --stream-mmap --stream-to=- |
+        gst-launch-1.0 -q fdsrc fd=0 \
+            ! rawvideoparse format=uyvy width="$WIDTH" height="$HEIGHT" framerate=30/1 \
+            ! queue ! videoconvert ! xvimagesink sync=false
+}
+
+# ---------------------------------------------------------------------------
+# Main
+# ---------------------------------------------------------------------------
+
+[[ $# -ge 1 ]] || usage
+
+# media-ctl, v4l2-ctl and i2ctransfer need root.
+[[ $EUID -eq 0 ]] || exec sudo -E "$0" "$@"
+
+MEDIA_DEV=$(find_media_dev)
+
+case $1 in
+    -ls)
+        list_cameras
+        ;;
+    vlsgm2-[1-8])
+        resolution=${2:-1280x720}
+        format=${3:-UYVY}
+        [[ $resolution =~ ^([0-9]+)x([0-9]+)$ ]] || usage
+        WIDTH=${BASH_REMATCH[1]} HEIGHT=${BASH_REMATCH[2]}
+        [[ $format == UYVY ]] || die "only UYVY is supported"
+        preview_camera "$1"
+        ;;
+    *)
+        usage
+        ;;
+esac

@@ -51,20 +51,23 @@ REPO_NAMES=(
     ipu7-camera-hal
     icamerasrc
     tn-intel-linux-kernel-overlay
+    v4l-utils
 )
 REPO_URLS=(
     "https://github.com/intel/ipu7-camera-bins.git"
     "https://github.com/intel/ipu7-camera-hal.git"
     "https://github.com/intel/icamerasrc.git"
     "https://github.com/TechNexion-Vision/tn-intel-linux-kernel-overlay.git"
+    "https://git.linuxtv.org/v4l-utils.git"
 )
 REPO_REFS=(
     "20251226_1140_191_PTL_PV_IoT"
     "20251226_1140_191_PTL_PV_IoT"
     "icamerasrc_slim_api"
     "${KERNEL_OVERLAY_BRANCH}"
+    "v4l-utils-1.32.0"
 )
-REPO_TYPES=(tag tag branch branch)
+REPO_TYPES=(tag tag branch branch tag)
 
 # ---------------------------------------------------------------------------
 # Kernel build configuration
@@ -206,6 +209,7 @@ BINS="${OUT_DIR}/ipu7-camera-bins"
 CONFIG_REPO="/workspace/tn-ipu7-camera-hal-config"
 HAL_DIR="${OUT_DIR}/ipu7-camera-hal"
 ICAM_DIR="${OUT_DIR}/icamerasrc"
+V4L_UTILS_DIR="${OUT_DIR}/v4l-utils"
 
 echo "=== PTL Camera Build (inside container) ==="
 
@@ -274,6 +278,24 @@ PKG_CONFIG_PATH=/usr/lib/pkgconfig \
 make -j"$(nproc)"
 make DESTDIR="${STAGING}" install
 echo "[icam] Done."
+
+# Build media-ctl for launch_video_pipeline_ptl.sh. Routing on kernel 6.17
+# needs media-ctl newer than Ubuntu 24.04's v4l-utils 1.26, whose routing
+# ioctl fails with ENOTTY. It goes to a private path so that it does not
+# clash with a media-ctl elsewhere on the board.
+echo "[media-ctl] Building media-ctl from v4l-utils ..."
+apt-get update -qq
+apt-get install -y -qq git meson ninja-build
+git config --global --add safe.directory "${V4L_UTILS_DIR}"
+rm -rf /tmp/v4l-utils-build
+meson setup /tmp/v4l-utils-build "${V4L_UTILS_DIR}" \
+    -Dv4l-plugins=false -Dv4l-wrappers=false -Dlibdvbv5=disabled \
+    -Dqv4l2=disabled -Dqvidcap=disabled -Dbpf=disabled -Djpeg=disabled \
+    -Dgconv=disabled -Ddoxygen-doc=disabled
+ninja -C /tmp/v4l-utils-build utils/media-ctl/media-ctl
+install -Dm755 /tmp/v4l-utils-build/utils/media-ctl/media-ctl \
+    "${STAGING}/usr/libexec/ipu7-camera-ptl/media-ctl"
+echo "[media-ctl] Done."
 
 # Restore staging/ ownership to the host user.
 # Without this, the host user cannot delete staging/ without sudo.

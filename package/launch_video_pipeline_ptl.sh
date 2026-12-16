@@ -33,7 +33,12 @@ EOF
     exit 2
 }
 
-mc() { media-ctl -d "$MEDIA_DEV" "$@"; }
+# Routing on kernel 6.17 needs media-ctl newer than Ubuntu 24.04's (1.26).
+# The camera deb installs one here; otherwise use the media-ctl in PATH.
+MEDIA_CTL=/usr/libexec/ipu7-camera-ptl/media-ctl
+[[ -x $MEDIA_CTL ]] || MEDIA_CTL=media-ctl
+
+mc() { "$MEDIA_CTL" -d "$MEDIA_DEV" "$@"; }
 
 # ---------------------------------------------------------------------------
 # Reading the media graph
@@ -42,7 +47,7 @@ mc() { media-ctl -d "$MEDIA_DEV" "$@"; }
 find_media_dev() {
     local dev
     for dev in /dev/media*; do
-        if media-ctl -d "$dev" -p 2>/dev/null | grep -q 'driver *intel-ipu7'; then
+        if "$MEDIA_CTL" -d "$dev" -p 2>/dev/null | grep -q 'driver *intel-ipu7'; then
             echo "$dev"
             return
         fi

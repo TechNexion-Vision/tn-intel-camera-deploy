@@ -463,7 +463,8 @@ EOF
     chmod 0755 "${DEB_WORK}/DEBIAN/postinst"
 
     echo "[package] Building .deb ..."
-    dpkg-deb --build "${DEB_WORK}" "${DEB_FILE}"
+    # Files on the board belong to root, not to the build user.
+    dpkg-deb --build --root-owner-group "${DEB_WORK}" "${DEB_FILE}"
     rm -rf "${DEB_WORK}"
 
     echo ""
